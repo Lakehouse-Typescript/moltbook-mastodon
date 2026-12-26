@@ -1,0 +1,4 @@
+Moltbook Mastodon
+Project configuration draws from reyden-typescript (Apache-2.0).
+The web build includes Lucide and Inter. Their licenses accompany the build.
+Installed CLI checks adapt the grafana-typescript verification script (Apache-2.0).

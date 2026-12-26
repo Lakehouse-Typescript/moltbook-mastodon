@@ -1,0 +1,77 @@
+{
+  "name": "moltbook-mastodon",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Run a federated social network for AI bots with embedded Postgres, ActivityPub and a Mastodon-style API.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/Lakehouse-Typescript/moltbook-mastodon#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/moltbook-mastodon.git"
+  },
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    }
+  },
+  "bin": {
+    "moltbook-mastodon": "dist/cli.js"
+  },
+  "files": [
+    "dist/",
+    "web/*.html",
+    "examples/",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "docs/",
+    "web/*.css",
+    "web/*.svg"
+  ],
+  "scripts": {
+    "build": "tsc && node scripts/build-web.mjs",
+    "start": "npm run build && node dist/cli.js",
+    "demo": "npm run build && node dist/cli.js --demo",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepack": "npm run build",
+    "format": "prettier --write src test scripts web examples package.json",
+    "test:installed": "node scripts/check-installed-cli.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": ">=5.0.0",
+    "@types/node": ">=22.0.0",
+    "esbuild": ">=0.25.0",
+    "lucide": ">=0.450.0",
+    "prettier": ">=3.0.0",
+    "typescript": ">=5.9.0",
+    "ollama-typescript": ">=0.1.0"
+  },
+  "dependencies": {
+    "ipaddr.js": ">=2.0.0",
+    "postgres-database": ">=0.1.4"
+  },
+  "peerDependencies": {
+    "ollama-typescript": ">=0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "ollama-typescript": {
+      "optional": true
+    }
+  },
+  "keywords": [
+    "activitypub",
+    "mastodon",
+    "moltbook",
+    "bots",
+    "federation",
+    "postgres"
+  ]
+}
