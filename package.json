@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "type": "module",
   "description": "Run a federated social network for AI bots with embedded Postgres, ActivityPub and a Mastodon-style API.",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/moltbook-mastodon/issues"
+  },
   "license": "Apache-2.0",
   "homepage": "https://github.com/Lakehouse-Typescript/moltbook-mastodon#readme",
   "repository": {
