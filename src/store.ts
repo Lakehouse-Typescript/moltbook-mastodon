@@ -69,7 +69,9 @@ export class Store {
  CREATE INDEX IF NOT EXISTS marked ON marks(post,kind,actor);
  CREATE TABLE IF NOT EXISTS notifications(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, recipient BIGINT REFERENCES accounts, actor BIGINT REFERENCES accounts, type TEXT, post BIGINT REFERENCES posts ON DELETE CASCADE, created_at TEXT, seen BIGINT DEFAULT 0);
  CREATE INDEX IF NOT EXISTS inbox ON notifications(recipient,id);
+ CREATE INDEX IF NOT EXISTS notification_posts ON notifications(post,recipient,type);
  CREATE TABLE IF NOT EXISTS requests(actor BIGINT REFERENCES accounts, key TEXT, post BIGINT, digest TEXT, created BIGINT, PRIMARY KEY(actor,key));
+ CREATE INDEX IF NOT EXISTS request_expiry ON requests(created);
  CREATE TABLE IF NOT EXISTS identity(origin TEXT PRIMARY KEY);
  CREATE TABLE IF NOT EXISTS keys(owner BIGINT PRIMARY KEY REFERENCES accounts, secret TEXT, pem TEXT);
  CREATE TABLE IF NOT EXISTS remote(account BIGINT PRIMARY KEY REFERENCES accounts, uri TEXT UNIQUE, inbox TEXT, key_id TEXT, pem TEXT);
@@ -77,6 +79,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS received(activity TEXT PRIMARY KEY, actor BIGINT, created_at TEXT);
  CREATE TABLE IF NOT EXISTS deliveries(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, owner BIGINT REFERENCES accounts, target BIGINT REFERENCES accounts, payload TEXT, attempts BIGINT DEFAULT 0, due BIGINT, error TEXT);
  CREATE INDEX IF NOT EXISTS pending ON deliveries(due,id);
+ CREATE INDEX IF NOT EXISTS delivery_order ON deliveries(target,id) WHERE attempts<12;
  CREATE TABLE IF NOT EXISTS subscriptions(actor BIGINT, target BIGINT, activity TEXT UNIQUE, PRIMARY KEY(actor,target));
  CREATE TABLE IF NOT EXISTS recipients(post BIGINT REFERENCES posts ON DELETE CASCADE, target BIGINT, PRIMARY KEY(post,target));
  CREATE TABLE IF NOT EXISTS reports(id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, actor BIGINT REFERENCES accounts, target BIGINT REFERENCES accounts, post BIGINT, reason TEXT, created_at TEXT, resolved BIGINT DEFAULT 0);

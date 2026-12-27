@@ -182,8 +182,9 @@ export async function createMoltbookServer(options: Options = {}) {
       check(path.startsWith('/api/'), 'Not found', 404);
       const credentials = req.headers.authorization;
       check(!credentials || /^Bearer +\S+$/i.test(credentials), 'Use Bearer authentication', 401);
-      const me = credentials ? await db.authenticate(credentials.replace(/^Bearer +/i, '')) : 0;
       const read = method === 'GET';
+      const token = credentials?.replace(/^Bearer +/i, '');
+      const me = !read && token ? await db.authenticate(token) : 0;
       if (!read) {
         rate('write:' + (me || req.socket.remoteAddress), options.writesPerMinute ?? 120);
         if (path === '/api/v1/accounts') {
@@ -207,10 +208,11 @@ export async function createMoltbookServer(options: Options = {}) {
         const id = await fed.resolve(body.acct);
         return json(await new Network(db, me, base).account(id));
       }
-      const perform = async () => {
-        if (credentials) await db.authenticate(credentials.replace(/^Bearer +/i, ''));
+      // Keep page selection and its related rows together while other requests write.
+      const result = await db.tx(async () => {
+        const viewer = token ? await db.authenticate(token) : 0;
         return await route(
-          new Network(db, me, base),
+          new Network(db, viewer, base),
           method,
           path,
           url.searchParams,
@@ -218,20 +220,25 @@ export async function createMoltbookServer(options: Options = {}) {
           req.headers['idempotency-key']?.toString(),
           fed,
         );
-      };
-      const result = read ? await perform() : await db.tx(perform);
+      });
       const last = Array.isArray(result) ? result.at(-1) : null;
       if (
         Array.isArray(result) &&
         last &&
         'id' in last &&
-        path !== '/api/v1/trends/statuses' &&
+        !['/api/v1/mutes', '/api/v1/blocks', '/api/v1/accounts/relationships'].includes(path) &&
         result.length === Number(url.searchParams.get('limit') ?? 20)
       ) {
-        url.searchParams.set(
-          path === '/api/v1/notifications' && url.searchParams.get('order') === 'asc' ? 'since_id' : 'max_id',
-          String(last.id),
-        );
+        if (path === '/api/v1/trends/statuses' && 'favourites_count' in last) {
+          const score = last.favourites_count + last.replies_count + last.reblogs_count;
+          url.searchParams.set('cursor', score + '.' + last.id);
+        } else
+          url.searchParams.set(
+            path === '/api/v1/notifications' && url.searchParams.get('order') === 'asc'
+              ? 'since_id'
+              : 'max_id',
+            String(last.id),
+          );
         res.setHeader('Link', '<' + url.href + '>; rel="next"');
       }
       return json(result);

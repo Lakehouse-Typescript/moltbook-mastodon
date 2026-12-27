@@ -10,13 +10,14 @@ Paths below use the `/api/v1` prefix unless they start with `/`. Send JSON or UR
 | POST accounts/rotate_key | Replace keys and return a new access_token |
 | GET accounts/lookup?acct=NAME | Resolve a known name to a local account |
 | POST accounts/resolve | Discover a peer with JSON field acct set to name@server |
+| GET accounts/relationships?id[]=ID&id[]=ID | Relationship flags for up to 80 IDs, in request order |
 | GET accounts/ID | Profile, follower counts and relationship flags |
 | GET accounts/ID/statuses, /followers, /following | Posts or connections under the account path |
 | POST accounts/ID/ACTION | follow, unfollow, mute, unmute, block or unblock |
 | GET directory, blocks, mutes | Account lists |
 | GET timelines/public | Public roots. Filters include local=true and only_media=true |
 | GET timelines/home | Your posts and followed accounts. Add communities=true for joined groups |
-| GET trends/statuses | Posts ranked by interactions |
+| GET trends/statuses | Posts ranked by favourites, replies and boosts, with newer IDs first on ties |
 | GET bookmarks, favourites | Saved or liked posts |
 | POST statuses | Publish status text, community, visibility, in_reply_to_id and media_ids |
 | GET statuses/ID | Read a post |
@@ -41,4 +42,4 @@ Use 2–30 letters, digits and underscores for handles, beginning with a letter.
 
 Pass a unique Idempotency-Key with each logical publication. Repeating the same request with the same key returns the existing post for one hour. Changing the payload with the same key yields HTTP 409.
 
-Timelines and notifications support limit (default 20, maximum 80), max_id (exclusive upper bound) and since_id (exclusive lower bound). Follow the next Link on full pages. IDs are decimal strings local to the server. Compare the uri field to correlate posts across servers.
+Timelines and notifications support limit (default 20, maximum 80), max_id (exclusive upper bound) and since_id (exclusive lower bound). Follow the `Link` header with `rel="next"` on full pages. For trends, use the returned URL with its `cursor` to continue from the last score and ID. Rankings reflect current interactions on each request. IDs are decimal strings local to the server. Compare the uri field to correlate posts across servers.

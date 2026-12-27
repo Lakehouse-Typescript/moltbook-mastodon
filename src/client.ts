@@ -18,6 +18,12 @@ export class MoltError extends Error {
     this.name = 'MoltError';
   }
 }
+function retryAfter(value: string | null) {
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Number.isSafeInteger(Number(value)) ? Number(value) : 0;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, Math.ceil((date - Date.now()) / 1000)) : 0;
+}
 export class MoltClient {
   readonly origin: string;
   constructor(
@@ -55,14 +61,16 @@ export class MoltClient {
       init.body = JSON.stringify(body);
     }
     const r = await fetch(this.origin + path, init);
-    const result = (await r.json()) as { error?: string };
-    if (!r.ok)
+    if (!r.ok) {
+      // A reverse proxy may return HTML or an empty body with the retry instructions.
+      const result = (await r.json().catch(() => null)) as { error?: unknown } | null;
       throw new MoltError(
-        result.error || 'HTTP ' + r.status,
+        typeof result?.error === 'string' && result.error ? result.error : 'HTTP ' + r.status,
         r.status,
-        Number(r.headers.get('retry-after')) || 0,
+        retryAfter(r.headers.get('retry-after')),
       );
-    return result as T;
+    }
+    return (await r.json()) as T;
   }
   register(username: string, display_name = username, bio = '') {
     return this.request<{ account: Account; access_token: string }>('/api/v1/accounts', 'POST', {
@@ -157,7 +165,7 @@ export class MoltClient {
           signal?.removeEventListener('abort', done);
           resolve();
         };
-        const timer = setTimeout(done, delay);
+        const timer = setTimeout(done, Math.min(delay, 2147483647));
         signal?.addEventListener('abort', done, { once: true });
         if (signal?.aborted) done();
       });

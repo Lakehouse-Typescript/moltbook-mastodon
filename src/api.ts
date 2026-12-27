@@ -12,12 +12,14 @@ export async function route(
   fed?: Federation,
 ) {
   const { db, me } = n;
+  const visibleNotifications = `recipient=$1 AND actor IN (SELECT id FROM accounts WHERE disabled=0)
+    AND (post IS NULL OR EXISTS (SELECT 1 FROM posts p WHERE p.id=notifications.post AND ${n.visible()}))`;
   const get = method === 'GET',
     post = method === 'POST';
   const search = () => field(q.get('q') ?? '', 150, 'Search', true);
   const profiles = async (term = '', suggest = false) => {
     const { max, since, limit } = page(q);
-    return await Promise.all(
+    return await n.accounts(
       (
         await db.all(
           `SELECT id FROM accounts WHERE disabled=0 AND id<$1 AND id>$2 AND (strpos(lower(username),lower($3))>0 OR strpos(lower(display_name),lower($4))>0)
@@ -32,7 +34,7 @@ export async function route(
           ...(suggest ? [me, me] : []),
           limit,
         )
-      ).map(async (a) => await n.account(Number(a.id))),
+      ).map((a) => Number(a.id)),
     );
   };
   if (get && path === '/api/v2/instance')
@@ -114,8 +116,12 @@ export async function route(
     return {
       ...(await n.account(n.signed())),
       unread: Number(
-        (await db.one('SELECT count(*) AS count FROM notifications WHERE recipient=$1 AND seen=0', me))
-          ?.count,
+        (
+          await db.one(
+            `SELECT count(*) AS count FROM notifications WHERE ${visibleNotifications} AND seen=0`,
+            me,
+          )
+        )?.count,
       ),
     };
   if (post && endpoint === 'accounts/rotate_key') {
@@ -153,21 +159,19 @@ export async function route(
   if (get && endpoint === 'directory') return await profiles();
   if (get && endpoint === 'accounts/relationships') {
     n.signed();
-    return await Promise.all(
-      [...q.getAll('id[]'), ...q.getAll('id')]
-        .slice(0, 80)
-        .map(async (id) => ({ id, ...(await n.relationship(integer(id))) })),
-    );
+    const ids = [...q.getAll('id[]'), ...q.getAll('id')].slice(0, 80);
+    const flags = await n.relationships(ids.map((id) => integer(id)));
+    return ids.map((id, i) => ({ id, ...flags[i]! }));
   }
   if (get && (endpoint === 'blocks' || endpoint === 'mutes'))
-    return await Promise.all(
+    return await n.accounts(
       (
         await db.all(
-          'SELECT target FROM relations WHERE actor=$1 AND kind=$2',
+          'SELECT target FROM relations JOIN accounts ON target=id WHERE actor=$1 AND kind=$2 AND disabled=0 ORDER BY target DESC',
           n.signed(),
           endpoint.slice(0, -1),
         )
-      ).map(async (r) => await n.account(Number(r.target))),
+      ).map((r) => Number(r.target)),
     );
   const account = /^accounts\/(\d+)(?:\/(\w+))?$/.exec(endpoint);
   if (account) {
@@ -185,7 +189,7 @@ export async function route(
     if (get && (action === 'following' || action === 'followers')) {
       const { max, since, limit } = page(q);
       const [col, other] = action === 'following' ? ['actor', 'target'] : ['target', 'actor'];
-      return await Promise.all(
+      return await n.accounts(
         (
           await db.all(
             `SELECT a.id FROM relations r JOIN accounts a ON r.${other}=a.id WHERE r.${col}=$1 AND kind='follow' AND a.disabled=0 AND a.id<$2 AND a.id>$3 ORDER BY a.id DESC LIMIT $4`,
@@ -194,7 +198,7 @@ export async function route(
             since,
             limit,
           )
-        ).map(async (r) => await n.account(Number(r.id))),
+        ).map((r) => Number(r.id)),
       );
     }
     if (post && action) return fed ? await fed.follow(n, id, action) : await n.relate(id, action);
@@ -238,24 +242,25 @@ export async function route(
     ]);
   if (get && endpoint === 'notifications') {
     const { max, since, limit } = page(q);
-    return await Promise.all(
-      (
-        await db.all(
-          `SELECT * FROM notifications WHERE recipient=$1 AND id<$2 AND id>$3 AND actor IN (SELECT id FROM accounts WHERE disabled=0) AND (post IS NULL OR post IN (SELECT p.id FROM posts p WHERE ${n.visible()})) ORDER BY id ${q.get('order') === 'asc' ? 'ASC' : 'DESC'} LIMIT $4`,
-          n.signed(),
-          max,
-          since,
-          limit,
-        )
-      ).map(async (r) => ({
-        id: String(r.id),
-        type: r.type,
-        created_at: r.created_at,
-        account: await n.account(Number(r.actor)),
-        status: r.post ? await n.status(await n.get(Number(r.post))) : null,
-        read: !!r.seen,
-      })),
+    const rows = await db.all(
+      `SELECT * FROM notifications WHERE ${visibleNotifications} AND id<$2 AND id>$3
+       ORDER BY id ${q.get('order') === 'asc' ? 'ASC' : 'DESC'} LIMIT $4`,
+      n.signed(),
+      max,
+      since,
+      limit,
     );
+    const actors = await n.accounts(rows.map((r) => Number(r.actor)));
+    const posts = await n.statuses([...new Set(rows.filter((r) => r.post).map((r) => Number(r.post)))]);
+    const byId = new Map(posts.map((p) => [+p.id, p]));
+    return rows.map((r, i) => ({
+      id: String(r.id),
+      type: r.type,
+      created_at: r.created_at,
+      account: actors[i]!,
+      status: r.post ? byId.get(Number(r.post))! : null,
+      read: !!r.seen,
+    }));
   }
   if (post && endpoint === 'notifications/read') {
     await db.run(
@@ -301,7 +306,8 @@ export async function route(
       check(!p.boost, 'Edit the original post');
       const text = field(body.status, 5000, 'Post', true);
       await db.run('UPDATE posts SET text=$1, edited_at=$2 WHERE id=$3', text, iso(), id);
-      await n.mentions(text, id, 0);
+      const parent = p.parent ? await db.one('SELECT author FROM posts WHERE id=$1', p.parent) : null;
+      await n.mentions(text, id, Number(parent?.author));
       const updated = await n.status(await n.get(id));
       await fed?.publish(updated, 'Update');
       return updated;

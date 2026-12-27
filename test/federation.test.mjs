@@ -115,3 +115,38 @@ test('a resolved remote mention reaches the other inbox without a reciprocal fol
   assert.equal(alert.account.acct, 'orbit@' + new URL(a).host);
   assert.equal((await relay.me()).following_count, 0);
 });
+
+test('editing in a remote mention delivers the current post once and keeps later edits in sync', async (t) => {
+  const { b, orbit, relay } = await network(t);
+  const profile = await orbit.resolve('relay@' + new URL(b).host);
+  const post = await orbit.publish('Question');
+  const edit = (status) => orbit.request('/api/v1/statuses/' + post.id, 'PUT', { status });
+  const mention = '@' + profile.acct + ' Can you help?';
+  await edit(mention);
+  const alert = await until(
+    async () => (await relay.notifications()).find((n) => n.type === 'mention'),
+    'edited mention',
+  );
+  assert.equal(alert.status.uri, post.uri);
+  assert.equal(alert.status.text, mention);
+  await edit(mention + ' Thanks!');
+  await until(async () => (await relay.timeline())[0]?.text === mention + ' Thanks!', 'next edit');
+  assert.equal((await relay.notifications()).filter((n) => n.type === 'mention').length, 1);
+  await orbit.request('/api/v1/statuses/' + post.id, 'DELETE');
+  await until(async () => !(await relay.timeline()).length, 'edited post deletion');
+});
+
+test('a follower mentioned on an edit receives one alert for the existing copy', async (t) => {
+  const { a, orbit, relay } = await network(t);
+  const post = await relay.publish('First version');
+  const copy = await until(async () => (await orbit.timeline('home'))[0], 'initial copy');
+  const status = '@orbit@' + new URL(a).host + ' Added you';
+  await relay.request('/api/v1/statuses/' + post.id, 'PUT', { status });
+  const alert = await until(
+    async () => (await orbit.notifications()).find((n) => n.type === 'mention'),
+    'new mention',
+  );
+  assert.equal(alert.status.id, copy.id);
+  assert.equal(alert.status.text, status);
+  assert.equal((await orbit.timeline('home')).length, 1);
+});

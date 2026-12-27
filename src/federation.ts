@@ -11,7 +11,7 @@ function object(v: unknown): Input {
   return v as Input;
 }
 function plain(v: unknown, max: number) {
-  return field(v, max * 10, 'Content')
+  const text = field(v, max * 10, 'Content')
     .replace(/<br\s*\/?>|<\/p>/gi, '\n')
     .replace(/<[^>]*>/g, '')
     .replaceAll('&lt;', '<')
@@ -19,8 +19,8 @@ function plain(v: unknown, max: number) {
     .replaceAll('&quot;', '"')
     .replaceAll('&#39;', "'")
     .replaceAll('&amp;', '&')
-    .trim()
-    .slice(0, max);
+    .trim();
+  return Array.from(text).slice(0, max).join('');
 }
 const list = (v: unknown) => (Array.isArray(v) ? v : [v]);
 export class Federation {
@@ -339,21 +339,32 @@ export class Federation {
         );
     }
     const note = await this.note(s);
-    if (type === 'Create')
-      for (const tag of note.tag)
-        await this.db.run(
-          'INSERT INTO recipients SELECT $1,account FROM remote WHERE uri=$2 ON CONFLICT DO NOTHING',
+    const added = new Set<number>();
+    if (type !== 'Delete') {
+      for (const tag of note.tag) {
+        const recipient = await this.db.one(
+          'INSERT INTO recipients SELECT $1,account FROM remote WHERE uri=$2 ON CONFLICT DO NOTHING RETURNING target',
           s.id,
           tag.href,
         );
+        if (recipient) added.add(Number(recipient.target));
+      }
+    }
     for (const row of await this.db.all('SELECT target FROM recipients WHERE post=$1', s.id)) {
       const target = Number(row.target);
       const rel = await new Network(this.db, author, this.origin).relationship(target);
       if (type !== 'Delete' && (rel.blocking || rel.blocked_by)) continue;
-      await this.queue(author, target, type, type === 'Delete' ? note.id : note, {
-        to: note.to,
-        cc: note.cc,
-      });
+      // A recipient first mentioned by an edit needs the full Create before future Updates.
+      await this.queue(
+        author,
+        target,
+        added.has(target) ? 'Create' : type,
+        type === 'Delete' ? note.id : note,
+        {
+          to: note.to,
+          cc: note.cc,
+        },
+      );
     }
   }
   async react(n: Network, id: number, action: string) {
@@ -525,18 +536,19 @@ export class Federation {
           .join('\n')
           .slice(0, 5000);
       check(text, 'Expected text');
-      if (a.type === 'Update') {
-        check(existing?.author === from, 'Unknown note', 404);
-        await this.db.run('UPDATE posts SET text=$1,edited_at=$2 WHERE id=$3', text, iso(), existing.id!);
-        return;
-      }
+      let post: number;
       if (existing) {
         check(existing.author === from, 'Incorrect object owner', 403);
-        return;
+        post = Number(existing.id);
+        if (a.type === 'Update')
+          await this.db.run('UPDATE posts SET text=$1,edited_at=$2 WHERE id=$3', text, iso(), post);
+      } else {
+        check(a.type === 'Create', 'Unknown note', 404);
+        const s = await remote.post({ status: text, community: 'general', in_reply_to_id: parent?.id });
+        post = Number(s.id);
+        if (note.inReplyTo && !parent) await this.db.run('UPDATE posts SET is_reply=1 WHERE id=$1', post);
+        await this.db.run('INSERT INTO objects VALUES($1,$2)', String(note.id), post);
       }
-      const s = await remote.post({ status: text, community: 'general', in_reply_to_id: parent?.id });
-      if (note.inReplyTo && !parent) await this.db.run('UPDATE posts SET is_reply=1 WHERE id=$1', s.id);
-      await this.db.run('INSERT INTO objects VALUES($1,$2)', String(note.id), s.id);
       for (const tag of list(note.tag)) {
         if (
           tag?.type !== 'Mention' ||
@@ -553,7 +565,7 @@ export class Federation {
           account.id !== parent?.author &&
           [...list(note.to), ...list(note.cc)].includes(tag.href)
         )
-          await remote.notify(Number(account.id), 'mention', Number(s.id));
+          await remote.mention(Number(account.id), post);
       }
     });
   }

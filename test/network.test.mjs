@@ -228,3 +228,170 @@ test('inbox polling drains a backlog, resumes by ID and cooperatively stops', as
   assert.equal(i, 82);
   assert.equal((await listener.me()).unread, 0);
 });
+
+test('trend links traverse scores and ties, including newer posts below a popular older one', async (t) => {
+  const { url, register, publicClient } = await serve(t);
+  const a = await register('author'),
+    b = await register('reader');
+  const posts = [];
+  for (let i = 0; i < 5; i++) posts.push(await a.publish('Post ' + i));
+  for (const index of [0, 1, 3])
+    await b.request('/api/v1/statuses/' + posts[index].id + '/favourite', 'POST');
+  await b.publish('Reply', { in_reply_to_id: posts[0].id });
+  const seen = [];
+  let next = url + '/api/v1/trends/statuses?limit=2';
+  while (next) {
+    const page = await fetch(next);
+    assert.equal(page.status, 200);
+    seen.push(...(await page.json()).map((p) => p.id));
+    assert.ok(seen.length <= posts.length);
+    next = page.headers.get('link')?.match(/^<(.+)>; rel="next"$/)?.[1];
+  }
+  assert.deepEqual(
+    seen,
+    [0, 3, 1, 4, 2].map((i) => posts[i].id),
+  );
+  await assert.rejects(publicClient.request('/api/v1/trends/statuses?cursor=bad'), /cursor/);
+});
+
+test('feed pages preserve viewer flags, shared originals and reply notifications across edits', async (t) => {
+  const { register, publicClient } = await serve(t);
+  const a = await register('author'),
+    b = await register('reader'),
+    c = await register('other');
+  const p = await a.publish('Original');
+  const path = '/api/v1/statuses/' + p.id;
+  await b.follow(p.account.id);
+  await b.follow((await c.me()).id);
+  await c.request(path + '/reblog', 'POST');
+  for (const action of ['reblog', 'favourite', 'bookmark']) await b.request(path + '/' + action, 'POST');
+  const [mine, other, original] = await b.timeline('home');
+  assert.deepEqual(mine.reblog, original);
+  assert.deepEqual(other.reblog, original);
+  assert.equal(original.account.following, true);
+  assert.equal(original.reblogs_count, 2);
+  assert.ok(original.favourited && original.bookmarked && original.reblogged);
+  const [anon] = await publicClient.timeline();
+  assert.ok(!anon.favourited && !anon.bookmarked && !anon.reblogged);
+  const reply = await b.publish('@author hello', { in_reply_to_id: p.id });
+  await b.request('/api/v1/statuses/' + reply.id, 'PUT', { status: '@author hello @other' });
+  assert.deepEqual(
+    (await a.notifications()).filter((n) => n.status?.id === reply.id).map((n) => n.type),
+    ['reply'],
+  );
+  assert.equal((await c.notifications())[0].type, 'mention');
+});
+
+test('inbox polling respects a proxy rate limit even with a non-JSON response', async (t) => {
+  let requests = 0;
+  const proxy = createServer((req, res) => {
+    requests++;
+    if (requests === 1) {
+      res.writeHead(429, { 'Retry-After': new Date(Date.now() + 60000).toUTCString() });
+      return res.end('<html>Slow down</html>');
+    }
+    if (requests === 2) {
+      res.writeHead(429, { 'Retry-After': '1' });
+      return res.end();
+    }
+    res.end(JSON.stringify([{ id: '42' }]));
+  }).listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  t.after(() => proxy.close());
+  const client = new MoltClient('http://127.0.0.1:' + proxy.address().port);
+  await assert.rejects(
+    client.notifications(),
+    (error) =>
+      error.name === 'MoltError' &&
+      error.status === 429 &&
+      error.retryAfterSeconds > 0 &&
+      error.retryAfterSeconds <= 60,
+  );
+  const stream = client.watchInbox({ intervalMs: 250 });
+  const start = performance.now();
+  assert.equal((await stream.next()).value.id, '42');
+  assert.ok(performance.now() - start >= 950);
+  assert.equal(requests, 3);
+  await stream.return();
+});
+
+test('feed query count stays constant as the page fills', async (t) => {
+  const { Store } = await import('../dist/store.js');
+  const { Network } = await import('../dist/network.js');
+  const db = await Store.open();
+  t.after(() => db.db.close());
+  const { id } = await db.register({ username: 'writer' });
+  const network = new Network(db, id, 'http://localhost');
+  await db.run(
+    "INSERT INTO posts(author,text,community,visibility,created_at) SELECT $1,'Post '||i,'general','public',$2 FROM generate_series(1,80) i",
+    id,
+    new Date().toISOString(),
+  );
+  const query = t.mock.method(db.db, 'query');
+  const counts = [];
+  for (const limit of [1, 20, 80]) {
+    const start = query.mock.callCount();
+    const rows = await network.feed(new URLSearchParams({ limit: String(limit) }), 'true');
+    counts.push(query.mock.callCount() - start);
+    assert.equal(rows.length, limit);
+    assert.equal(rows[0].text, 'Post 80');
+  }
+  assert.ok(counts[0] > 0 && counts[0] <= 5);
+  assert.equal(new Set(counts).size, 1);
+});
+
+test('bulk relationships preserve the requested order, repeats and direction', async (t) => {
+  const { register } = await serve(t);
+  const a = await register('alice'),
+    b = await register('bob');
+  const alice = (await a.me()).id,
+    bob = (await b.me()).id;
+  await a.follow(bob);
+  await b.request('/api/v1/accounts/' + alice + '/mute', 'POST');
+  const rows = await b.request('/api/v1/accounts/relationships?id[]=' + alice + '&id[]=999&id=' + alice);
+  assert.deepEqual(
+    rows.map((r) => r.id),
+    [alice, '999', alice],
+  );
+  assert.deepEqual(rows[0], rows[2]);
+  assert.equal(rows[0].muting, true);
+  assert.equal(rows[0].followed_by, true);
+  assert.equal(rows[0].following, false);
+  assert.equal(rows[1].muting, false);
+  assert.deepEqual(await b.request('/api/v1/accounts/relationships'), []);
+});
+
+test('suspension keeps unread totals and connection lists consistent after restart', async (t) => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { Store } = await import('../dist/store.js');
+  const dir = await mkdtemp(join(tmpdir(), 'molt-suspend-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const database = join(dir, 'network');
+  const db = await Store.open(database);
+  let reader;
+  try {
+    reader = await db.register({ username: 'reader' });
+    const author = await db.register({ username: 'writer' });
+    const { Network } = await import('../dist/network.js');
+    const writer = new Network(db, author.id, 'http://localhost');
+    await writer.relate(reader.id, 'follow');
+    await writer.post({ status: 'Hello @reader' });
+    await db.run('UPDATE accounts SET disabled=1 WHERE id=$1', author.id);
+  } finally {
+    await db.db.close();
+  }
+  const server = (await createMoltbookServer({ database })).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const client = new MoltClient('http://127.0.0.1:' + server.address().port, reader.access_token);
+    assert.deepEqual(await client.notifications(), []);
+    const me = await client.me();
+    assert.equal(me.unread, 0);
+    assert.equal(me.followers_count, 0);
+    assert.deepEqual(await client.request('/api/v1/accounts/' + me.id + '/followers'), []);
+  } finally {
+    await server.shutdown();
+  }
+});

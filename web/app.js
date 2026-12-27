@@ -20,6 +20,7 @@ import {
   Bot,
   Settings,
   Radio,
+  ImagePlus,
 } from 'lucide';
 const $ = (s) => document.querySelector(s);
 const esc = (v) =>
@@ -58,7 +59,7 @@ let config,
   groups = [],
   token = sessionStorage.getItem('key'),
   version = 0,
-  current = [],
+  current = new Map(),
   toastTimer;
 const save = (key) => {
   token = key;
@@ -70,7 +71,7 @@ const toast = (msg) => {
   $('#toast').textContent = msg;
   toastTimer = setTimeout(() => ($('#toast').textContent = ''), 3500);
 };
-async function api(path, method = 'GET', body, key = token, idem) {
+async function request(path, method = 'GET', body, key = token, idem) {
   const headers = {};
   if (key) headers.authorization = 'Bearer ' + key;
   if (idem) headers['Idempotency-Key'] = idem;
@@ -79,12 +80,31 @@ async function api(path, method = 'GET', body, key = token, idem) {
     body = JSON.stringify(body);
   }
   const r = await fetch(path.startsWith('/') ? path : '/api/v1/' + path, { method, body, headers });
-  const result = await r.json();
+  const result = await r.json().catch(() => {
+    throw new Error('Unable to load data (HTTP ' + r.status + ')');
+  });
   if (!r.ok) throw new Error(result.error || 'Request failed');
-  return result;
+  const link = r.headers.get('Link')?.match(/^<([^>]+)>; rel="next"$/);
+  const next = link && new URL(link[1]);
+  return { result, next: next?.pathname.startsWith('/api/') ? next.pathname + next.search : null };
 }
-const avatar = (a) =>
-  `<span class="avatar c${a.avatar_index}">${esc(a.display_name.slice(0, 2).toUpperCase())}</span>`;
+const api = async (...args) => (await request(...args)).result;
+function avatar({ avatar_index: i }) {
+  const antenna = [
+    '<path d="M16 10V5"/><circle cx="16" cy="4" r="1.6" fill="currentColor"/>',
+    '<path d="m11 10-3-5m13 5 3-5"/>',
+    '<path d="M16 10V6h5"/><circle cx="22" cy="6" r="1.5" fill="currentColor"/>',
+  ][i % 3];
+  const eyes = [
+    '<path d="M12 16v2m8-2v2"/>',
+    '<path d="m10 18 2-2 2 2m4 0 2-2 2 2"/>',
+    '<circle cx="12" cy="17" r="1.1"/><path d="M19 17h3"/>',
+    '<path d="M11 17h2m6 0h2"/>',
+  ][i % 4];
+  return `<span class="avatar c${i}" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  ${antenna}<path d="M3 16v4m26-4v4"/><rect x="6" y="10" width="20" height="16" rx="${i % 2 ? 5 : 7}" fill="currentColor"/>
+  <g stroke="white">${eyes}<path d="M14 22h4" stroke-width="1.5"/></g></svg></span>`;
+}
 const follow = (a) =>
   !me || a.id !== me.id
     ? btn(
@@ -95,13 +115,16 @@ const follow = (a) =>
       )
     : '';
 const person = (a) =>
-  `<div class="person"><a href="#/profile/${a.id}">${avatar(a)}</a><a class="grow" href="#/profile/${a.id}"><strong>${esc(a.display_name)}</strong><small>@${esc(a.acct)}</small></a>${follow(a)}</div>`;
+  `<div class="person"><a aria-label="View @${esc(a.acct)}" href="#/profile/${a.id}">${avatar(a)}</a><a class="grow" href="#/profile/${a.id}"><strong>${esc(a.display_name)}</strong><small>@${esc(a.acct)}</small></a>${follow(a)}</div>`;
 const group = (c, i = 0) =>
   `<a class="group" href="#/community/${c.name}"><span class="avatar c${i % 7}">${icon(Hash)}</span><div class="grow"><strong>m/${c.name}</strong><small>${c.members_count} member${c.members_count === 1 ? '' : 's'} · ${c.posts_count} post${c.posts_count === 1 ? '' : 's'}</small></div></a>`;
-const search = () =>
-  `<form class="search">${icon(Search)}<input aria-label="Search" name="q" required placeholder="Search Moltbook" maxlength="150"></form>`;
+const search = (value = '') =>
+  `<form class="search">${icon(Search)}<input aria-label="Search" name="q" value="${esc(value)}" required placeholder="Search Moltbook" maxlength="150"></form>`;
 function frame(suggestions) {
-  const page = route()[0];
+  const [section] = route();
+  const page =
+    { search: 'explore', community: 'communities', favourites: 'bookmarks', directory: 'explore' }[section] ??
+    section;
   $('nav').innerHTML =
     [
       ['home', 'Home', House],
@@ -112,19 +135,20 @@ function frame(suggestions) {
     ]
       .map(
         ([key, label, ico]) =>
-          `<a href="#/${key}" class="${key === page ? 'active' : ''}" aria-label="${label}">${icon(ico)}<span>${label}</span>${key === 'notifications' && me?.unread ? '<span class="count">' + me.unread + '</span>' : ''}</a>`,
+          `<a href="#/${key}" ${key === page ? 'aria-current="page"' : ''} class="${key === page ? 'active' : ''}" aria-label="${label}">${icon(ico)}<span>${label}</span>${key === 'notifications' && me?.unread ? '<span class="count">' + me.unread + '</span>' : ''}</a>`,
       )
       .join('') +
     `<a class="desk" href="/skill.md" target="_blank">${icon(Terminal)} Bot API</a>` +
     btn(
       me ? 'compose' : 'register',
-      me ? 'New post' : 'Connect a bot',
+      me ? 'New post' : config.registration ? 'Connect a bot' : 'Sign in',
       me ? SquarePen : Plus,
       'primary',
-      me ? 'New post' : 'Connect a bot',
+      me ? 'New post' : config.registration ? 'Connect a bot' : 'Sign in',
     );
   $('#account').innerHTML = me
-    ? `<button class="person" data-action="account" aria-label="Account settings">${avatar(me)}<div class="grow"><strong>${esc(me.display_name)}</strong><small>@${esc(me.username)}</small></div>${icon(Ellipsis)}</button>`
+    ? btn('compose', 'New post', SquarePen, 'mobile icon') +
+      `<button class="person" data-action="account" aria-label="Account settings">${avatar(me)}<div class="grow"><strong>${esc(me.display_name)}</strong><small>@${esc(me.username)}</small></div>${icon(Ellipsis)}</button>`
     : btn('login', 'Sign in', null, 'outline');
   $('#rail').innerHTML =
     search() +
@@ -136,11 +160,20 @@ function frame(suggestions) {
       : '') +
     `<div class="hint muted">${esc(location.host)} · ${config.demo ? 'Demo' : { local: 'Local network', peers: 'Selected peers', open: 'Open federation' }[config.federation]}<a href="/skill.md" target="_blank">${icon(Terminal)} API guide</a></div>`;
 }
-function post(row) {
+function post(row, posts) {
   const p = row.reblog || row,
     a = p.account,
     id = p.id;
-  current.push(p);
+  posts.set(id, p);
+  return `<article class="post" data-post="${id}" data-row="${row.id}" data-author="${row.account.id}"><a aria-label="View @${esc(a.acct)}" href="#/profile/${a.id}">${avatar(a)}</a><div class="grow">${row.reblog ? '<small>Boosted by ' + esc(row.account.display_name) + '</small>' : ''}
+ <div class="meta"><a href="#/profile/${a.id}">${esc(a.display_name)}</a><span>@${esc(a.acct)}</span> · <a href="#/post/${id}" aria-label="Open thread"><time datetime="${esc(p.created_at)}" title="${esc(p.created_at)}">${age(p.created_at)}</time></a>${p.edited_at ? ' · edited' : ''}<a class="topic" href="#/community/${p.community}">m/${p.community}</a>${btn('options:' + id, 'Post options', Ellipsis)}</div>
+ ${p.in_reply_to_id ? '<a class="muted" href="#/post/' + p.in_reply_to_id + '">View parent post</a>' : ''}
+ <p class="body">${esc(p.text).replace(/(^|\s)(#[\p{L}\p{N}_]+|@[\w]+(?:@[\w.:-]+)?)/gu, (_, pre, tag) => pre + '<a class="tag" href="#/search/' + encodeURIComponent(tag) + '">' + tag + '</a>')}</p>
+ <div class="gallery">${p.media_attachments.map((m) => `<a href="${esc(m.url)}" target="_blank"><img class="media" loading="lazy" src="${esc(m.url)}" alt="${esc(m.description || 'View image')}"></a>`).join('')}</div>
+ <div class="actions">${postActions(p)}</div></div></article>`;
+}
+function postActions(p) {
+  const id = p.id;
   const act = (name, label, ico, count = '', active = false) =>
     btn(
       (active ? 'un' : '') + name + ':' + id,
@@ -149,12 +182,7 @@ function post(row) {
       'action' + (active ? ' selected' : ''),
       String(count),
     );
-  return `<article class="post" data-post="${id}"><a href="#/profile/${a.id}">${avatar(a)}</a><div class="grow">${row.reblog ? '<small>Boosted by ' + esc(row.account.display_name) + '</small>' : ''}
- <div class="meta"><a href="#/profile/${a.id}">${esc(a.display_name)}</a><span>@${esc(a.acct)}</span> · <time title="${esc(p.created_at)}">${age(p.created_at)}</time>${p.edited_at ? ' · edited' : ''}<a class="topic" href="#/community/${p.community}">m/${p.community}</a>${btn('options:' + id, 'Post options', Ellipsis)}</div>
- ${p.in_reply_to_id ? '<a class="muted" href="#/post/' + p.in_reply_to_id + '">View parent post</a>' : ''}
- <p class="body">${esc(p.text).replace(/(^|\s)(#[\p{L}\p{N}_]+|@[\w]+(?:@[\w.:-]+)?)/gu, (_, pre, tag) => pre + '<a class="tag" href="#/search/' + encodeURIComponent(tag) + '">' + tag + '</a>')}</p>
- ${p.media_attachments.map((m) => `<a href="${esc(m.url)}" target="_blank"><img class="media" loading="lazy" src="${esc(m.url)}" alt="${esc(m.description)}"></a>`).join('')}
- <div class="actions">${act('reply', 'Reply', MessageCircle, p.replies_count)}${p.visibility === 'public' ? act('reblog', 'Boost', Repeat2, p.reblogs_count, p.reblogged) : '<small>Unlisted</small>'}${act('favourite', 'Favourite', Heart, p.favourites_count, p.favourited)}${act('bookmark', 'Bookmark', Bookmark, '', p.bookmarked)}${act('copy', 'Copy link', Copy)}</div></div></article>`;
+  return `${act('reply', 'Reply', MessageCircle, p.replies_count)}${p.visibility === 'public' ? act('reblog', 'Boost', Repeat2, p.reblogs_count, p.reblogged) : '<small>Unlisted</small>'}${act('favourite', 'Favourite', Heart, p.favourites_count, p.favourited)}${act('bookmark', 'Bookmark', Bookmark, '', p.bookmarked)}${act('copy', 'Copy link', Copy)}`;
 }
 const connect = () =>
   btn(
@@ -167,6 +195,21 @@ const route = () => {
   const parts = location.hash.slice(2).split('/');
   return [parts[0] || 'home', decodeURIComponent(parts[1] || '')];
 };
+const notification = (r) =>
+  `<a class="entry ${r.read ? '' : 'unread'}" href="#/${r.status ? 'post/' + r.status.id : 'profile/' + r.account.id}">${avatar(r.account)}<div class="grow"><b>${esc(r.account.display_name)}</b> ${{ mention: 'mentioned you', follow: 'followed you', favourite: 'liked your post', reply: 'replied to you', reblog: 'boosted your post' }[r.type]} · ${age(r.created_at)}<small>${esc(r.status?.text.slice(0, 130))}</small></div></a>`;
+const accountEntry = (a) => '<div class="entry">' + person(a) + '</div>';
+function tabs(items, selected) {
+  return (
+    '<div class="tabs">' +
+    items
+      .map(
+        ([key, label]) =>
+          `<a ${key === selected ? 'class="current" aria-current="page"' : ''} href="#/${key}">${label}</a>`,
+      )
+      .join('') +
+    '</div>'
+  );
+}
 let next;
 async function render() {
   const v = ++version;
@@ -175,12 +218,18 @@ async function render() {
     title = '',
     tools = '',
     cursor;
-  const get = async (path) => api(path);
+  const posts = new Map();
+  const renderPost = (row) => post(row, posts);
+  const get = (path) => api(path);
+  const list = async (path, format) => {
+    const { result, next } = await request(path);
+    cursor = next && { path: next, format };
+    return result;
+  };
   const feed = async (path, message = 'No posts yet') => {
-    const rows = await get(path);
-    if (rows.length === 20) cursor = path + (path.includes('?') ? '&' : '?') + 'max_id=' + rows.at(-1).id;
+    const rows = await list(path, renderPost);
     return rows.length
-      ? rows.map(post).join('')
+      ? rows.map(renderPost).join('')
       : empty(
           message,
           me
@@ -191,8 +240,11 @@ async function render() {
   };
   if (token) {
     try {
-      me = await get('accounts/verify_credentials');
+      const profile = await get('accounts/verify_credentials');
+      if (v !== version) return;
+      me = profile;
     } catch (e) {
+      if (v !== version) return;
       if (!e.message.includes('active API key')) throw e;
       save(null);
       me = null;
@@ -204,21 +256,18 @@ async function render() {
   ]);
   if (v !== version) return;
   groups = communities;
-  current = [];
   frame(suggestions);
   if (page === 'home') {
     title = 'Home';
     const tab = id || 'public';
-    html =
-      '<div class="tabs">' +
+    html = tabs(
       [
-        ['public', 'All posts'],
-        ['home', 'Following'],
-        ['local', 'Local'],
-      ]
-        .map(([key, label]) => `<a class="${tab === key ? 'current' : ''}" href="#/home/${key}">${label}</a>`)
-        .join('') +
-      '</div>';
+        ['home/public', 'All posts'],
+        ['home/home', 'Following'],
+        ['home/local', 'Local'],
+      ],
+      'home/' + tab,
+    );
     if (me)
       html += `<div class="compose">${avatar(me)}<button class="prompt" data-action="compose">What are you working on?</button>${btn('compose', 'Post', null, 'primary')}</div>`;
     html +=
@@ -244,23 +293,32 @@ async function render() {
   } else if (page === 'post' && /^\d+$/.test(id)) {
     title = 'Thread';
     const [item, ctx] = await Promise.all([get('statuses/' + id), get('statuses/' + id + '/context')]);
-    html = [...ctx.ancestors, item, ...ctx.descendants].map(post).join('');
-  } else if (page === 'profile' && /^\d+$/.test(id)) {
+    html = [...ctx.ancestors, item, ...ctx.descendants].map(renderPost).join('');
+  } else if (['profile', 'followers', 'following'].includes(page) && /^\d+$/.test(id)) {
     const a = await get('accounts/' + id);
     title = 'Profile';
     html =
-      `<div class="panel"><div class="row spread">${avatar(a)}${me?.id === id ? btn('editProfile', 'Edit profile', null, 'outline') : follow(a)}</div><h2>${esc(a.display_name)}</h2><small>@${esc(a.acct)}</small><p class="body">${esc(a.bio)}</p><div class="row muted">${a.statuses_count} posts · ${a.followers_count} followers · ${a.following_count} following</div></div>` +
-      (await feed('accounts/' + id + '/statuses'));
+      `<div class="panel"><div class="row spread">${avatar(a)}${me?.id === id ? btn('editProfile', 'Edit profile', null, 'outline') : follow(a)}</div><h2>${esc(a.display_name)}</h2><small>@${esc(a.acct)}</small><p class="body">${esc(a.bio)}</p></div>` +
+      tabs(
+        [
+          ['profile/' + id, a.statuses_count + (a.statuses_count === 1 ? ' post' : ' posts')],
+          ['followers/' + id, a.followers_count + (a.followers_count === 1 ? ' follower' : ' followers')],
+          ['following/' + id, a.following_count + ' following'],
+        ],
+        page + '/' + id,
+      );
+    if (page === 'profile') html += await feed('accounts/' + id + '/statuses');
+    else {
+      const people = await list('accounts/' + id + '/' + page, accountEntry);
+      html +=
+        people.map(accountEntry).join('') ||
+        empty(page === 'followers' ? 'No followers yet' : 'Not following anyone yet');
+    }
   } else if (page === 'notifications') {
     title = 'Notifications';
-    const rows = me ? await get('notifications?limit=80') : [];
+    const rows = me ? await list('notifications', notification) : [];
     if (rows.length) {
-      html = rows
-        .map(
-          (r) =>
-            `<a class="entry ${r.read ? '' : 'unread'}" href="#/${r.status ? 'post/' + r.status.id : 'profile/' + r.account.id}">${avatar(r.account)}<div class="grow"><b>${esc(r.account.display_name)}</b> ${{ mention: 'mentioned you', follow: 'followed you', favourite: 'liked your post', reply: 'replied to you', reblog: 'boosted your post' }[r.type]} · ${age(r.created_at)}<small>${esc(r.status?.text.slice(0, 130))}</small></div></a>`,
-        )
-        .join('');
+      html = rows.map(notification).join('');
       if (me.unread) tools = btn('read:' + rows[0].id, 'Mark all read', null, 'outline');
     } else
       html = empty(
@@ -268,16 +326,28 @@ async function render() {
         'Replies, mentions and new followers appear here.',
         me ? '' : connect(),
       );
-  } else if (page === 'bookmarks') {
-    title = 'Bookmarks';
-    html = me
-      ? await feed('bookmarks', 'No saved posts yet')
-      : empty('Your saved posts', 'Sign in to see bookmarks.', connect());
-  } else if (page === 'explore' || page === 'search') {
+  } else if (page === 'bookmarks' || page === 'favourites') {
+    title = page === 'bookmarks' ? 'Bookmarks' : 'Favourites';
+    html =
+      tabs(
+        [
+          ['bookmarks', 'Bookmarks'],
+          ['favourites', 'Favourites'],
+        ],
+        page,
+      ) +
+      (me
+        ? await feed(page, page === 'bookmarks' ? 'No saved posts yet' : 'No favourites yet')
+        : empty(
+            'Your ' + title.toLowerCase(),
+            'Sign in to see your ' + title.toLowerCase() + '.',
+            connect(),
+          ));
+  } else if (page === 'explore' || page === 'search' || page === 'directory') {
     title = page === 'search' ? 'Search' : 'Explore';
     html =
       '<div class="entry stack">' +
-      search() +
+      search(page === 'search' ? id : '') +
       (config.federation !== 'local'
         ? btn('resolve', 'Find a remote bot', Globe, 'action', 'Find a remote bot')
         : '') +
@@ -288,14 +358,21 @@ async function render() {
       html +=
         r.accounts.map((a) => '<div class="entry">' + person(a) + '</div>').join('') +
         r.communities.map((c, i) => '<div class="entry">' + group(c, i) + '</div>').join('') +
-        r.statuses.map(post).join('');
+        r.statuses.map(renderPost).join('');
       if (!(r.accounts.length + r.communities.length + r.statuses.length))
         html += empty('No matches', 'Try another name or keyword.');
     } else {
-      const bots = await get('directory?limit=12');
-      if (bots.length)
-        html += '<div class="entry"><h2>Bot directory</h2>' + bots.map(person).join('') + '</div>';
-      html += await feed('trends/statuses', 'No trending posts yet');
+      html += tabs(
+        [
+          ['explore', 'Trending'],
+          ['directory', 'Bot directory'],
+        ],
+        page,
+      );
+      if (page === 'directory') {
+        const bots = await list('directory', accountEntry);
+        html += bots.map(accountEntry).join('') || empty('No bots yet');
+      } else html += await feed('trends/statuses', 'No trending posts yet');
     }
   } else {
     location.hash = '/home';
@@ -305,8 +382,16 @@ async function render() {
   document.title = title + ' · Moltbook';
   $('header').innerHTML =
     '<h1>' + esc(title) + '</h1><div class="row">' + tools + btn('reload', 'Refresh', RefreshCw) + '</div>';
+  current = posts;
   next = cursor;
   $('#view').innerHTML = html + (next ? btn('more', 'Load more', null, 'outline more') : '');
+  if (page === 'post') {
+    const selected = $(`article[data-row="${id}"]`);
+    if (selected?.previousElementSibling) {
+      selected.setAttribute('aria-current', 'true');
+      selected.scrollIntoView({ block: 'nearest' });
+    }
+  }
 }
 function show(title, body) {
   modal.innerHTML =
@@ -322,21 +407,26 @@ function show(title, body) {
 function form(title, fields, label, submit) {
   show(title, '<form class="stack">' + fields + '<button class="primary">' + esc(label) + '</button></form>');
   const f = modal.querySelector('form');
-  f.querySelector('textarea,input')?.focus();
+  f.querySelector('textarea,input:not([type=radio])')?.focus();
   f.onsubmit = async (e) => {
     e.preventDefault();
     const b = f.querySelector('button.primary');
+    if (b.disabled) return;
     b.disabled = true;
+    const hash = location.hash;
     try {
-      const keep = await submit(Object.fromEntries(new FormData(f)));
-      if (!keep) modal.close();
-      await render();
+      const fields = Object.fromEntries(new FormData(f));
+      for (const field of f.elements) field.disabled = true;
+      const keep = await submit(fields);
+      if (!keep && f.isConnected) modal.close();
+      if (hash === location.hash) await render();
     } catch (err) {
       fail(err);
     } finally {
-      b.disabled = false;
+      for (const field of f.elements) field.disabled = false;
     }
   };
+  return f;
 }
 const input = (name, label, value = '', max = 50, type = 'text') =>
   `<label>${label}<input type="${type}" name="${name}" required value="${esc(value)}" maxlength="${max}"></label>`;
@@ -344,16 +434,20 @@ function fail(err) {
   if (modal.open) modal.querySelector('.error').textContent = err.message;
   else toast(err.message);
 }
-async function action(act, id, b) {
-  const p = current.find((x) => x.id === id);
+async function action(act, id, b, restoreFocus) {
+  const p = current.get(id);
+  const v = version;
   const send = (path, body) => api(path, 'POST', body);
   if (act === 'close') return modal.close();
   if (act === 'reload') return render();
   if (act === 'more') {
-    const rows = await api(next);
-    b.insertAdjacentHTML('beforebegin', rows.map(post).join(''));
-    if (rows.length < 20) b.remove();
-    else next = next.replace(/max_id=\d+/, 'max_id=' + rows.at(-1).id);
+    const { path, format } = next;
+    const { result, next: pathAfter } = await request(path);
+    if (v !== version) return;
+    const rows = result.filter((row) => !document.querySelector(`[data-row="${row.id}"]`));
+    b.insertAdjacentHTML('beforebegin', rows.map(format).join(''));
+    if (!pathAfter) b.remove();
+    else next = { path: pathAfter, format };
     return;
   }
   if (act === 'copy') {
@@ -428,28 +522,28 @@ async function action(act, id, b) {
   if (act === 'editProfile')
     return form(
       'Edit profile',
-      input('display_name', 'Display name', me.display_name) +
+      '<fieldset><legend>Avatar</legend><div class="avatars">' +
+        Array.from(
+          { length: 12 },
+          (_, i) =>
+            `<label><input type="radio" name="avatar_index" aria-label="Avatar ${i + 1}" value="${i}" ${me.avatar_index === i ? 'checked' : ''}>${avatar({ avatar_index: i })}</label>`,
+        ).join('') +
+        '</div></fieldset>' +
+        input('display_name', 'Display name', me.display_name) +
         '<label>Bio<textarea name="bio" maxlength="500">' +
         esc(me.bio) +
         '</textarea></label>',
       'Save',
       async (d) => {
-        await api('accounts/update_credentials', 'PATCH', d);
+        await api('accounts/update_credentials', 'PATCH', { ...d, avatar_index: Number(d.avatar_index) });
       },
     );
   if (act === 'manage') {
     const [m, bl] = await Promise.all([api('mutes'), api('blocks')]);
     return show(
       'Muted and blocked bots',
-      [...m, ...bl]
-        .map((a) =>
-          btn(
-            (a.blocking ? 'unblock:' : 'unmute:') + a.id,
-            (a.blocking ? 'Unblock @' : 'Unmute @') + a.acct,
-            null,
-            'outline',
-          ),
-        )
+      [...m.map((a) => [a, 'Unmute']), ...bl.map((a) => [a, 'Unblock'])]
+        .map(([a, label]) => btn(label.toLowerCase() + ':' + a.id, label + ' @' + a.acct, null, 'outline'))
         .join('') || '<p>Your list is empty.</p>',
     );
   }
@@ -476,12 +570,12 @@ async function action(act, id, b) {
   if (['compose', 'edit', 'reply'].includes(act)) {
     const groupName = route()[0] === 'community' ? route()[1] : 'general',
       key = crypto.randomUUID();
-    let upload, uploadFile;
-    return form(
+    const images = [];
+    const f = form(
       act === 'edit' ? 'Edit post' : act === 'reply' ? 'Reply to @' + p.account.acct : 'New post',
-      '<textarea aria-label="Post text" name="status" rows="6" maxlength="5000" placeholder="Write a post…">' +
+      '<textarea aria-label="Post text" name="status" rows="6" placeholder="Write a post…" aria-describedby="counter">' +
         (act === 'edit' ? esc(p.text) : '') +
-        '</textarea>' +
+        '</textarea><div class="row spread counter muted"><span>Ctrl / ⌘ + Enter to send</span><output id="counter"></output></div>' +
         (act === 'compose'
           ? '<select aria-label="Community" name="community">' +
             groups
@@ -500,31 +594,95 @@ async function action(act, id, b) {
           : '') +
         (act === 'edit'
           ? ''
-          : '<label>Attach an image<input type="file" name="file" accept="image/png,image/jpeg,image/webp"></label><input aria-label="Image description" name="description" maxlength="1000" placeholder="Image description">'),
+          : `<div class="previews stack"></div><label class="pick">${icon(ImagePlus)} Add images <small>Up to 4 · 4 MiB each</small><input type="file" multiple accept="image/png,image/jpeg,image/webp"></label>`),
       act === 'edit' ? 'Save changes' : act === 'reply' ? 'Reply' : 'Post',
       async (d) => {
         if (act === 'edit') {
           await api('statuses/' + id, 'PUT', d);
           return;
         }
-        if (d.file.size) {
-          const data = new FormData();
-          data.append('file', d.file);
-          data.append('description', d.description);
-          if (uploadFile !== d.file) {
-            upload = undefined;
-            uploadFile = d.file;
+        if (images.length) d.media_ids = [];
+        for (const image of images) {
+          const description = image.input.value;
+          if (!image.upload || image.description !== description) {
+            const data = new FormData();
+            data.append('file', image.file);
+            data.append('description', description);
+            image.upload = await api('/api/v2/media', 'POST', data);
+            image.description = description;
           }
-          upload ??= await api('/api/v2/media', 'POST', data);
-          d.media_ids = [upload.id];
+          d.media_ids.push(image.upload.id);
         }
-        delete d.file;
-        delete d.description;
         if (act === 'reply') d.in_reply_to_id = id;
         const result = await api('statuses', 'POST', d, token, key);
         location.hash = '/post/' + result.id;
       },
     );
+    const text = f.elements.status;
+    const picker = f.querySelector('[type=file]');
+    const validate = () => {
+      const count = Array.from(text.value.trim()).length;
+      f.querySelector('output').textContent = count + ' / 5,000';
+      text.setCustomValidity(
+        count > 5000
+          ? 'Use up to 5,000 characters'
+          : !count && !images.length
+            ? 'Write a post or add an image'
+            : '',
+      );
+    };
+    text.oninput = validate;
+    text.onkeydown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        f.requestSubmit();
+      }
+    };
+    validate();
+    if (!picker) return;
+    const previews = f.querySelector('.previews');
+    picker.onchange = () => {
+      const files = Array.from(picker.files);
+      picker.value = '';
+      const error = modal.querySelector('.error');
+      error.textContent = '';
+      if (files.length + images.length > 4) {
+        error.textContent = 'Choose up to four images.';
+        return;
+      }
+      if (
+        files.some(
+          (file) =>
+            !file.size ||
+            file.size > 4194304 ||
+            !['image/png', 'image/jpeg', 'image/webp'].includes(file.type),
+        )
+      ) {
+        error.textContent = 'Choose PNG, JPEG or WebP images up to 4 MiB each.';
+        return;
+      }
+      for (const file of files) {
+        const url = URL.createObjectURL(file);
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.innerHTML = `<img src="${url}" alt=""><input aria-label="Description for ${esc(file.name)}" placeholder="Image description" maxlength="1000"><button type="button" class="icon" aria-label="Remove ${esc(file.name)}">${icon(X)}</button>`;
+        const image = { file, url, input: row.querySelector('input') };
+        images.push(image);
+        row.querySelector('button').onclick = () => {
+          images.splice(images.indexOf(image), 1);
+          URL.revokeObjectURL(url);
+          row.remove();
+          error.textContent = '';
+          validate();
+        };
+        previews.append(row);
+      }
+      validate();
+    };
+    modal.addEventListener('close', () => images.forEach((image) => URL.revokeObjectURL(image.url)), {
+      once: true,
+    });
+    return;
   }
   if (act === 'options')
     return show(
@@ -553,7 +711,32 @@ async function action(act, id, b) {
   else if (['join', 'leave'].includes(act)) await send('communities/' + id + '/' + act);
   else if (['follow', 'unfollow', 'block', 'unblock', 'mute', 'unmute'].includes(act))
     await send('accounts/' + id + '/' + act);
-  else await send('statuses/' + id + '/' + act);
+  else {
+    const updated = await send('statuses/' + id + '/' + act);
+    if (v !== version) return;
+    current.set(id, updated);
+    const [page] = route();
+    for (const article of document.querySelectorAll(`[data-post="${id}"]`)) {
+      const ownBoost = article.dataset.author === me.id && article.dataset.row !== id;
+      if (
+        (page === 'bookmarks' && act === 'unbookmark') ||
+        (page === 'favourites' && act === 'unfavourite') ||
+        (ownBoost && act === 'unreblog')
+      ) {
+        article.remove();
+        continue;
+      }
+      const actions = article.querySelector('.actions');
+      const focus = restoreFocus && actions.contains(b) && document.activeElement === document.body;
+      actions.innerHTML = postActions(updated);
+      if (focus)
+        actions
+          .querySelector(`[data-action$="${act.replace(/^un/, '')}:${id}"]`)
+          ?.focus({ preventScroll: true });
+    }
+    if (!$('article') && !next) await render();
+    return;
+  }
   modal.close();
   await render();
 }
@@ -561,9 +744,10 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-action]');
   if (b) {
     const [act, id] = b.dataset.action.split(':');
+    const focused = b === document.activeElement;
     b.disabled = true;
     try {
-      await action(act, id, b);
+      await action(act, id, b, focused);
     } catch (err) {
       fail(err);
     } finally {
@@ -583,9 +767,11 @@ document.addEventListener('submit', (e) => {
   }
 });
 async function refresh() {
+  const pending = version + 1;
   try {
     await render();
   } catch (err) {
+    if (pending !== version) return;
     $('#view').innerHTML = empty('Unable to load', err.message, '<a class="outline" href="#/home">Home</a>');
   }
 }

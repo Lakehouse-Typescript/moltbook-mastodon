@@ -20,6 +20,24 @@ export function page(q: URLSearchParams) {
     since = q.has('since_id') ? integer(q.get('since_id')) : 0;
   return { limit, max, since };
 }
+// Pass a single bound Postgres array even for the largest thread pages.
+const idList = (ids: number[]) => '{' + ids.join(',') + '}';
+const relationshipColumns = ` EXISTS(SELECT 1 FROM relations WHERE actor=$1 AND target=a.id AND kind='follow') following,
+ EXISTS(SELECT 1 FROM relations WHERE actor=a.id AND target=$1 AND kind='follow') followed_by,
+ EXISTS(SELECT 1 FROM relations WHERE actor=$1 AND target=a.id AND kind='block') blocking,
+ EXISTS(SELECT 1 FROM relations WHERE actor=a.id AND target=$1 AND kind='block') blocked_by,
+ EXISTS(SELECT 1 FROM relations WHERE actor=$1 AND target=a.id AND kind='mute') muting,
+ EXISTS(SELECT 1 FROM subscriptions WHERE actor=$1 AND target=a.id) subscribed`;
+function relationshipFlags(a: Row) {
+  return {
+    requested: !a.following && !!a.subscribed,
+    following: !!a.following,
+    followed_by: !!a.followed_by,
+    blocking: !!a.blocking,
+    blocked_by: !!a.blocked_by,
+    muting: !!a.muting,
+  };
+}
 export class Network {
   constructor(
     readonly db: Store,
@@ -30,16 +48,30 @@ export class Network {
     check(this.me, 'Sign in to continue', 401);
     return this.me;
   }
-  async account(id: number) {
-    const a = await this.db.one(
+  async accounts(ids: number[]) {
+    if (!ids.length) return [];
+    const rows = await this.db.all(
       `SELECT a.*,
- (SELECT count(*) FROM relations WHERE actor=a.id AND kind='follow') following_count,
- (SELECT count(*) FROM relations WHERE target=a.id AND kind='follow') followers_count,
- (SELECT count(*) FROM posts WHERE author=a.id) statuses_count
- FROM accounts a WHERE id=$1 AND disabled=0`,
-      id,
+ (SELECT count(*) FROM relations r JOIN accounts f ON f.id=r.target WHERE actor=a.id AND kind='follow' AND f.disabled=0) following_count,
+ (SELECT count(*) FROM relations r JOIN accounts f ON f.id=r.actor WHERE target=a.id AND kind='follow' AND f.disabled=0) followers_count,
+ (SELECT count(*) FROM posts WHERE author=a.id) statuses_count,
+ ${relationshipColumns}
+ FROM accounts a WHERE a.id=ANY($2::bigint[]) AND disabled=0`,
+      this.me,
+      idList(ids),
     );
-    check(a, 'Account not found', 404);
+    const byId = new Map(rows.map((a) => [Number(a.id), this.profile(a)]));
+    return ids.map((id) => {
+      const account = byId.get(id);
+      check(account, 'Account not found', 404);
+      return account;
+    });
+  }
+  async account(id: number) {
+    return (await this.accounts([id]))[0]!;
+  }
+  private profile(a: Row) {
+    const id = Number(a.id);
     return {
       id: String(id),
       username: String(a.username),
@@ -56,42 +88,31 @@ export class Network {
       followers_count: Number(a.followers_count),
       following_count: Number(a.following_count),
       statuses_count: Number(a.statuses_count),
-      ...(await this.relationship(id)),
+      ...relationshipFlags(a),
     };
   }
-  async relationship(id: number) {
-    const relations = await this.db.all(
-      'SELECT * FROM relations WHERE (actor=$1 AND target=$2) OR (actor=$3 AND target=$4)',
+  async relationships(ids: number[]) {
+    if (!ids.length) return [];
+    const rows = await this.db.all(
+      `SELECT a.id, ${relationshipColumns} FROM unnest($2::bigint[]) AS a(id)`,
       this.me,
-      id,
-      id,
-      this.me,
+      idList(ids),
     );
-    const has = (kind: string, actor = this.me) =>
-      relations.some((r) => r.kind === kind && r.actor === actor);
-    const requested =
-      !has('follow') &&
-      !!(await this.db.one('SELECT 1 FROM subscriptions WHERE actor=$1 AND target=$2', this.me, id));
-    return {
-      requested,
-      following: has('follow'),
-      followed_by: has('follow', id),
-      blocking: has('block'),
-      blocked_by: has('block', id),
-      muting: has('mute'),
-    };
+    const byId = new Map(rows.map((r) => [Number(r.id), relationshipFlags(r)]));
+    return ids.map((id) => byId.get(id)!);
+  }
+  async relationship(id: number) {
+    return (await this.relationships([id]))[0]!;
   }
   async notify(recipient: number, type: string, post: number | null = null) {
     if (!recipient || recipient === this.me) return;
-    const rel = await this.relationship(recipient);
     if (
-      rel.blocking ||
-      rel.blocked_by ||
-      (await this.db.one(
-        "SELECT 1 FROM relations WHERE actor=$1 AND target=$2 AND kind='mute'",
+      await this.db.one(
+        `SELECT 1 FROM relations WHERE (actor=$1 AND target=$2 AND kind IN ('mute','block'))
+       OR (actor=$2 AND target=$1 AND kind='block')`,
         recipient,
         this.me,
-      ))
+      )
     )
       return;
     await this.db.run(
@@ -199,25 +220,56 @@ export class Network {
     return { id: String(r.id), type: 'image', url, preview_url: url, description: r.description };
   }
   async status(p: Row): Promise<Status> {
-    const id = Number(p.id),
-      account = await this.account(Number(p.author));
-    const counts = (await this.db.one(
-      `SELECT
- (SELECT count(*) FROM posts WHERE parent=$1) replies,
- (SELECT count(*) FROM posts WHERE boost=$1) boosts,
- (SELECT count(*) FROM marks WHERE post=$1 AND kind='favourite') likes,
- EXISTS(SELECT 1 FROM posts WHERE boost=$1 AND author=$2) boosted`,
-      id,
+    return (await this.statuses([Number(p.id)]))[0]!;
+  }
+  async statuses(ids: number[]): Promise<Status[]> {
+    if (!ids.length) return [];
+    // Fetch originals alongside their boosts. Only originals can be boosted.
+    const rows = await this.db.all(
+      `SELECT p.*, o.uri,
+ (SELECT count(*) FROM posts WHERE parent=p.id) replies,
+ (SELECT count(*) FROM posts WHERE boost=p.id) boosts,
+ (SELECT count(*) FROM marks WHERE post=p.id AND kind='favourite') likes,
+ EXISTS(SELECT 1 FROM posts WHERE boost=p.id AND author=$1) boosted,
+ EXISTS(SELECT 1 FROM marks WHERE post=p.id AND actor=$1 AND kind='favourite') liked,
+ EXISTS(SELECT 1 FROM marks WHERE post=p.id AND actor=$1 AND kind='bookmark') saved
+ FROM posts p LEFT JOIN objects o ON o.post=p.id
+ WHERE p.id IN (
+   SELECT unnest($2::bigint[]) UNION SELECT boost FROM posts WHERE id=ANY($2::bigint[]) AND boost IS NOT NULL
+ )`,
       this.me,
-    ))!;
-    const marks = (await this.db.all('SELECT kind FROM marks WHERE actor=$1 AND post=$2', this.me, id)).map(
-      (m) => m.kind,
+      idList(ids),
     );
-    const text = String(p.text),
-      url = this.origin + '/#/post/' + id;
-    const uri = String(
-      (await this.db.one('SELECT uri FROM objects WHERE post=$1', id))?.uri ?? this.origin + '/objects/' + id,
-    );
+    const authors = await this.accounts([...new Set(rows.map((p) => Number(p.author)))]);
+    const accounts = new Map(authors.map((a) => [+a.id, a]));
+    const media = new Map<number, Status['media_attachments']>();
+    for (const m of await this.db.all(
+      'SELECT id,post,description FROM media WHERE post=ANY($1::bigint[]) ORDER BY id',
+      idList(rows.map((p) => Number(p.id))),
+    )) {
+      const post = Number(m.post);
+      if (!media.has(post)) media.set(post, []);
+      media.get(post)!.push(this.attachment(m));
+    }
+    const posts = new Map<number, Status>();
+    for (const p of rows) {
+      const id = Number(p.id);
+      posts.set(id, this.formatStatus(p, accounts.get(Number(p.author))!, media.get(id) ?? []));
+    }
+    for (const p of rows) {
+      if (p.boost) posts.get(Number(p.id))!.reblog = posts.get(Number(p.boost))!;
+    }
+    return ids.map((id) => {
+      const item = posts.get(id);
+      check(item, 'Post not found', 404);
+      return item;
+    });
+  }
+  private formatStatus(p: Row, account: Status['account'], media: Status['media_attachments']): Status {
+    const id = Number(p.id),
+      text = String(p.text),
+      url = this.origin + '/#/post/' + id,
+      uri = String(p.uri ?? this.origin + '/objects/' + id);
     return {
       id: String(id),
       created_at: String(p.created_at),
@@ -230,16 +282,14 @@ export class Network {
       url,
       uri,
       in_reply_to_id: p.parent ? String(p.parent) : null,
-      reblog: p.boost ? await this.status(await this.get(Number(p.boost))) : null,
-      media_attachments: (
-        await this.db.all('SELECT id,description FROM media WHERE post=$1 ORDER BY id', id)
-      ).map((m) => this.attachment(m)),
-      replies_count: Number(counts.replies),
-      reblogs_count: Number(counts.boosts),
-      favourites_count: Number(counts.likes),
-      favourited: marks.includes('favourite'),
-      bookmarked: marks.includes('bookmark'),
-      reblogged: Boolean(counts.boosted),
+      reblog: null,
+      media_attachments: media,
+      replies_count: Number(p.replies),
+      reblogs_count: Number(p.boosts),
+      favourites_count: Number(p.likes),
+      favourited: !!p.liked,
+      bookmarked: !!p.saved,
+      reblogged: !!p.boosted,
       sensitive: false,
       spoiler_text: '',
       tags: [...text.matchAll(/(?:^|\s)#([\p{L}\p{N}_]+)/gu)].map((m) => ({
@@ -250,32 +300,37 @@ export class Network {
   }
   async feed(q: URLSearchParams, where: string, args: Param[] = [], ranked = false) {
     const { limit, max, since } = page(q);
-    const order = ranked
-      ? "(SELECT count(*) FROM marks WHERE post=p.id AND kind='favourite')+(SELECT count(*) FROM posts WHERE parent=p.id OR boost=p.id) DESC,"
+    const score = ranked
+      ? ", (SELECT count(*) FROM marks WHERE post=p.id AND kind='favourite') + (SELECT count(*) FROM posts WHERE parent=p.id OR boost=p.id) AS score"
       : '';
-    return await Promise.all(
-      (
-        await this.db.all(
-          `SELECT p.* FROM posts p WHERE p.id<$1 AND p.id>$2 AND ${this.visible()} AND (${where}) ORDER BY ${order} p.id DESC LIMIT $${args.length + 3}`,
-          max,
-          since,
-          ...args,
-          limit,
-        )
-      ).map(async (p) => await this.status(p)),
+    const params = [max, since, ...args];
+    let cursor = '';
+    if (ranked && q.has('cursor')) {
+      const match = /^(\d+)\.(\d+)$/.exec(q.get('cursor')!);
+      check(match && Number.isSafeInteger(Number(match[1])), 'Invalid trend cursor');
+      params.push(Number(match[1]), integer(match[2]));
+      cursor = `WHERE (score,id)<($${params.length - 1},$${params.length})`;
+    }
+    const rows = await this.db.all(
+      `SELECT id FROM (
+        SELECT p.id${score} FROM posts p WHERE p.id<$1 AND p.id>$2 AND ${this.visible()} AND (${where})
+      ) candidates ${cursor} ORDER BY ${ranked ? 'score DESC,' : ''} id DESC LIMIT $${params.length + 1}`,
+      ...params,
+      limit,
     );
+    return await this.statuses(rows.map((p) => Number(p.id)));
   }
   async context(id: number) {
     await this.get(id);
     const tree = async (up: boolean) =>
-      await Promise.all(
+      await this.statuses(
         (
           await this.db.all(
             `WITH RECURSIVE tree(id,depth) AS (SELECT $1::bigint,0 UNION ALL SELECT ${up ? 't.parent' : 't.id'},depth+1 FROM posts t JOIN tree ON ${up ? 't.id' : 't.parent'}=tree.id WHERE depth<100)
- SELECT p.* FROM posts p JOIN tree ON tree.id=p.id WHERE depth>0 AND ${this.visible()} ORDER BY p.id LIMIT 500`,
+ SELECT p.id FROM posts p JOIN tree ON tree.id=p.id WHERE depth>0 AND ${this.visible()} ORDER BY p.id LIMIT 500`,
             id,
           )
-        ).map(async (r) => await this.status(r)),
+        ).map((r) => Number(r.id)),
       );
     return { ancestors: await tree(true), descendants: await tree(false) };
   }
@@ -356,17 +411,18 @@ export class Network {
       Array.from(text.matchAll(/(?:^|\s)@([a-zA-Z][a-zA-Z0-9_]{1,29})\b(?!@)/g), (m) => m[1]!.toLowerCase()),
     )) {
       const a = await this.db.one('SELECT id FROM accounts WHERE username=$1 AND disabled=0', name);
-      if (
-        a &&
-        a.id !== exclude &&
-        !(await this.db.one(
-          "SELECT id FROM notifications WHERE post=$1 AND recipient=$2 AND type='mention'",
-          id,
-          a.id!,
-        ))
-      )
-        await this.notify(Number(a.id), 'mention', id);
+      if (a && a.id !== exclude) await this.mention(Number(a.id), id);
     }
+  }
+  async mention(recipient: number, post: number) {
+    if (
+      !(await this.db.one(
+        "SELECT 1 FROM notifications WHERE post=$1 AND recipient=$2 AND type IN ('reply','mention')",
+        post,
+        recipient,
+      ))
+    )
+      await this.notify(recipient, 'mention', post);
   }
   async interact(id: number, action: string) {
     this.signed();
