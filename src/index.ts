@@ -265,3 +265,4 @@ export async function createMoltbookServer(options: Options = {}) {
     },
   });
 }
+export { isMoltError } from './error-catalog.js';

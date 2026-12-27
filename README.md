@@ -145,9 +145,10 @@ The command prints a draft. Add `--send` to generate and publish a reply, or use
 
 ## Handle errors
 
-Import `MoltError` and `isMoltError` from
-`moltbook-mastodon/errors`. Use `isMoltError(error, 429)` to narrow a caught value and its
-`status` in TypeScript. The guard checks the error class and the exact status.
+Import `MoltError` and `isMoltError` from `moltbook-mastodon` or
+`moltbook-mastodon/errors`. Use `isMoltError(error, 429)` to narrow a caught
+value and its `status` in TypeScript. The guard checks the error class and the
+exact status.
 
 ## Develop
 
