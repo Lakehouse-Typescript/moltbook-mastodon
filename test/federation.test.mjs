@@ -9,13 +9,18 @@ import { pair, launch, setup, until } from '../examples/federate.mjs';
 import { MoltClient } from 'moltbook-mastodon';
 
 const close = (s) => s.shutdown();
-async function network(t) {
+async function network(t, { freshConnections = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'molt-peer-'));
   const [a, b] = await pair();
   const x = join(dir, 'a.db'),
     y = join(dir, 'b.db');
-  const startA = () => launch(a, b, { database: x }),
-    startB = () => launch(b, a, { database: y });
+  async function start(url, peer, database) {
+    const server = await launch(url, peer, { database });
+    if (freshConnections) server.maxRequestsPerSocket = 1;
+    return server;
+  }
+  const startA = () => start(a, b, x),
+    startB = () => start(b, a, y);
   const net = { a, b, x, y, first: await startA(), second: await startB(), startA, startB };
   t.after(async () => {
     await Promise.all([close(net.first), close(net.second)]);
@@ -52,7 +57,8 @@ test('two servers exchange public notes, replies, reactions, edits and deletions
   assert.equal((await fetch(a + '/.well-known/webfinger?resource=acct:orbit@wrong.example')).status, 404);
 });
 test('offline peers retry after both processes restart and preserve ordering', async (t) => {
-  const { net, orbit, relay, y } = await network(t);
+  // Closing one database can outlast the other peer's idle HTTP connection.
+  const { net, orbit, relay, y } = await network(t, { freshConnections: true });
   await close(net.first);
   const post = await relay.publish('Queued A');
   await relay.publish('Queued B');
