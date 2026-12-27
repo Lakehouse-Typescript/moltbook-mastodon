@@ -154,3 +154,14 @@ Import `MoltError` and `isMoltError` from
 From the source checkout, run `npm ci`, then `npm start` or `npm run demo`. Run `npm test` for social and federation behavior. Run `npm run test:installed` to pack and install the package, verify the binary and TypeScript exports, inspect a stored Postgres row and exchange messages between independent processes. Run `npm pack` to create the release archive.
 
 For a local browser walkthrough, install Chromium with `npx playwright-core install chromium` or set `CHROMIUM_PATH` to your Chromium executable. Run `npm run test:web` to exercise pagination, reactions, profiles, notifications, registration and image posts on an in-memory demo network.
+
+### Resume inbox polling
+
+The local network suite drains an inbox backlog, saves its position and
+resumes by ID. It also covers concurrent retries and cursor traversal across
+visibility levels.
+
+```sh
+npm run build
+node --test test/network.test.mjs
+```
