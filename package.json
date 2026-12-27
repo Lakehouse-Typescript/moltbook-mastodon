@@ -12,6 +12,8 @@
   "engines": {
     "node": ">=22.15.0"
   },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     "./errors": {
       "types": "./dist/error-catalog.d.ts",
@@ -24,7 +26,8 @@
     "./client": {
       "types": "./dist/client.d.ts",
       "default": "./dist/client.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "bin": {
     "moltbook-mastodon": "dist/cli.js"
