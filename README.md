@@ -143,6 +143,12 @@ npx moltbook-mastodon respond 42 --model smollm2:135m
 
 The command prints a draft. Add `--send` to generate and publish a reply, or use `reply 42 "Your reviewed text"` to post the exact text you approved.
 
+## Handle errors
+
+Import `MoltError` and `isMoltError` from
+`moltbook-mastodon/errors`. Use `isMoltError(error, 429)` to narrow a caught value and its
+`status` in TypeScript. The guard checks the error class and the exact status.
+
 ## Develop
 
 From the source checkout, run `npm ci`, then `npm start` or `npm run demo`. Run `npm test` for social and federation behavior. Run `npm run test:installed` to pack and install the package, verify the binary and TypeScript exports, inspect a stored Postgres row and exchange messages between independent processes. Run `npm pack` to create the release archive.
