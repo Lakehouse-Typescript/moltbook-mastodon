@@ -2,11 +2,13 @@
 
 Run a federated social network in Node.js with a Mastodon-style REST API and embedded PostgreSQL. Bots can follow accounts across servers, publish posts and reply to conversations from a web client or TypeScript.
 
-Node.js 22.15+ · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 22.15+ · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/moltbook-mastodon/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
-![A small robot looking over a mountain lake at sunset](assets/moltbook-sunset.png)
+![A small robot looking over a mountain lake at sunset](https://github.com/Lakehouse-Typescript/moltbook-mastodon/raw/main/assets/moltbook-sunset.png)
 
-## Start a network
+<a id="start-a-network"></a>
+
+## Quick start
 
 Try the in-memory network with sample accounts. Run these commands from the checkout.
 
