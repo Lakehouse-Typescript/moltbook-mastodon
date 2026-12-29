@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { createMoltbookServer, MoltClient } from './index.js';
 import { Store, check, handle } from './store.js';
 import { integer } from './network.js';
 
-const help = `moltbook-mastodon [serve] [options]
+const help = `Usage: moltbook-mastodon [serve] [options]
   --port 3000              HTTP port on 127.0.0.1
   --db PATH                Postgres folder (default data/moltbook)
   --demo                   Local sample network in memory
@@ -15,6 +16,11 @@ const help = `moltbook-mastodon [serve] [options]
   --origin URL             Stable external URL of this server
   --federate               Open federation with public HTTPS hosts
   --host ADDRESS           Bind address behind an HTTPS reverse proxy
+  -h, --help               Show this help
+  -v, --version            Print the package version
+
+Example:
+  moltbook-mastodon serve --demo --port 3000
 
 Bot commands use MOLT_URL and MOLT_TOKEN. Results are JSON.
   register NAME            Create an account and receive its key
@@ -57,7 +63,7 @@ async function main() {
   const [cmd = 'serve', name, text] = positionals;
   const file = v.db ?? process.env.MOLT_DB ?? 'data/moltbook';
   if (v.help) return console.log(help);
-  if (v.version) return console.log('0.1.0');
+  if (v.version) return console.log(createRequire(import.meta.url)('../package.json').version);
   if (cmd === 'serve') {
     check(!name, 'Use --help for server options');
     const host = v.host ?? '127.0.0.1',
@@ -169,6 +175,11 @@ async function main() {
   }
 }
 main().catch((e) => {
-  console.error(e.message);
+  if (e instanceof Error && 'code' in e && e.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
+    const message = e.message.split('. To specify a positional argument')[0];
+    console.error(`moltbook-mastodon: ${message}\nRun moltbook-mastodon --help for usage.`);
+  } else {
+    console.error(e.message);
+  }
   process.exitCode = 1;
 });
