@@ -8,7 +8,7 @@ import { route } from './api.js';
 import { seed } from './demo.js';
 
 export type { Status } from './network.js';
-export { MoltClient, MoltError, type Account, type Notification } from './client.js';
+export { MoltClient, MoltError, type Account, type Notification, type WatchInboxOptions } from './client.js';
 export interface Options {
   database?: string;
   demo?: boolean;
@@ -266,3 +266,4 @@ export async function createMoltbookServer(options: Options = {}) {
   });
 }
 export { isMoltError } from './error-catalog.js';
+export type { PublishOptions } from './client.js';

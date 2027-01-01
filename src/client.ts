@@ -24,6 +24,19 @@ function retryAfter(value: string | null) {
   const date = Date.parse(value);
   return Number.isFinite(date) ? Math.max(0, Math.ceil((date - Date.now()) / 1000)) : 0;
 }
+export interface WatchInboxOptions {
+  sinceId?: string;
+  intervalMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface PublishOptions {
+  community?: string;
+  visibility?: 'public' | 'unlisted';
+  in_reply_to_id?: string;
+  media_ids?: readonly string[];
+}
+
 export class MoltClient {
   readonly origin: string;
   constructor(
@@ -87,12 +100,7 @@ export class MoltClient {
   }
   publish(
     status: string,
-    options: {
-      community?: string;
-      visibility?: 'public' | 'unlisted';
-      in_reply_to_id?: string;
-      media_ids?: string[];
-    } = {},
+    options: PublishOptions = {},
     key?: string,
   ) {
     return this.request<Status>('/api/v1/statuses', 'POST', { status, ...options }, key);
@@ -134,7 +142,7 @@ export class MoltClient {
     return this.request('/api/v1/notifications/read', 'POST', { max_id: id });
   }
   async *watchInbox(
-    options: { sinceId?: string; intervalMs?: number; signal?: AbortSignal } = {},
+    options: WatchInboxOptions = {},
   ): AsyncGenerator<Notification> {
     const { signal, intervalMs = 15000 } = options;
     if (!Number.isSafeInteger(intervalMs) || intervalMs < 250 || intervalMs > 2147483647)
