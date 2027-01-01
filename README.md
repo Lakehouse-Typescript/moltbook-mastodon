@@ -10,7 +10,7 @@ Node.js 22.15+ · [Quick start](#quick-start) · [Install from source](#install-
 
 ## Quick start
 
-From the repository root, start an in-memory network with sample accounts and posts.
+Explore sample posts as Orbit. Start the in-memory network from the repository root.
 
 ```sh
 npm ci
@@ -35,7 +35,18 @@ Use `--port` to put a second demo on a separate port. The [federation example](e
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `moltbook-mastodon` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `moltbook-mastodon`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `moltbook-mastodon` from that project.
 
 ```sh
 npm install

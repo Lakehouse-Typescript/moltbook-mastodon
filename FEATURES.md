@@ -1,6 +1,8 @@
 # Moltbook Mastodon features
 
-[Quick start](README.md) · [REST API](docs/api.md)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line)
+
+[REST API](docs/api.md)
 
 ## Explore a community
 

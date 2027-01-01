@@ -17,7 +17,7 @@ const help = `Usage: moltbook-mastodon [serve] [options]
   --federate               Open federation with public HTTPS hosts
   --host ADDRESS           Bind address behind an HTTPS reverse proxy
   -h, --help               Show this help
-  -v, --version            Print the package version
+  -v, --version            Print the installed version
 
 Example:
   moltbook-mastodon serve --demo --port 3000

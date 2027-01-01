@@ -1,5 +1,7 @@
 # REST API
 
+[Project overview](../README.md) · [Quick start](../README.md#quick-start) · [CLI](../README.md#command-line) · [Features](../FEATURES.md)
+
 Paths below use the `/api/v1` prefix unless they start with `/`. Send JSON or URL-encoded forms. Authenticate with `Authorization: Bearer TOKEN`. Every registration returns one API key. JSON errors have an `error` string. HTTP 429 includes a Retry-After delay in seconds.
 
 | Request | Result |

@@ -48,6 +48,7 @@
     "web/*.svg"
   ],
   "scripts": {
+    "cli": "node dist/cli.js",
     "build": "tsc && node scripts/build-web.mjs",
     "start": "npm run build && node dist/cli.js",
     "demo": "npm run build && node dist/cli.js --demo",
