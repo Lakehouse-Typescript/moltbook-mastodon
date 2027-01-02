@@ -1,3 +1,5 @@
+import { uploadMedia } from './media.js';
+import { findProfiles } from './profiles.js';
 import type { Federation } from './federation.js';
 import { Network, integer, page } from './network.js';
 import { ApiError, field, check, handle, iso, type Input } from './store.js';
@@ -17,26 +19,7 @@ export async function route(
   const get = method === 'GET',
     post = method === 'POST';
   const search = () => field(q.get('q') ?? '', 150, 'Search', true);
-  const profiles = async (term = '', suggest = false) => {
-    const { max, since, limit } = page(q);
-    return await n.accounts(
-      (
-        await db.all(
-          `SELECT id FROM accounts WHERE disabled=0 AND id<$1 AND id>$2 AND (strpos(lower(username),lower($3))>0 OR strpos(lower(display_name),lower($4))>0)
- AND id NOT IN (SELECT target FROM relations WHERE actor=$5 AND kind IN ('block','mute') UNION SELECT actor FROM relations WHERE target=$6 AND kind='block')
- ${suggest ? "AND id<>$7 AND id NOT IN (SELECT target FROM relations WHERE actor=$8 AND kind='follow') ORDER BY (SELECT count(*) FROM relations WHERE target=accounts.id AND kind='follow') DESC," : 'ORDER BY'} id DESC LIMIT $${suggest ? 9 : 7}`,
-          max,
-          since,
-          term,
-          term,
-          me,
-          me,
-          ...(suggest ? [me, me] : []),
-          limit,
-        )
-      ).map((a) => Number(a.id)),
-    );
-  };
+  const profiles = (term = '', suggest = false) => findProfiles(n, q, term, suggest);
   if (get && path === '/api/v2/instance')
     return {
       domain: new URL(n.origin).host,
@@ -66,46 +49,7 @@ export async function route(
   }
   if (get && path === '/api/v2/suggestions')
     return (await profiles('', true)).map((account) => ({ source: 'local', account }));
-  if (post && path === '/api/v2/media') {
-    n.signed();
-    const file = body.file;
-    check(
-      file instanceof Uint8Array && file.length > 0 && file.length <= 4194304,
-      'Choose an image up to 4 MiB',
-    );
-    const head = Buffer.from(file.subarray(0, 12));
-    const mime =
-      head.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'
-        ? 'image/png'
-        : head.subarray(0, 3).toString('hex') === 'ffd8ff'
-          ? 'image/jpeg'
-          : head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP'
-            ? 'image/webp'
-            : null;
-    check(mime, 'Upload a PNG, JPEG or WebP image');
-    const description = field(body.description, 1000, 'Image description');
-    await db.run('DELETE FROM media WHERE post IS NULL AND created_at<$1', iso(Date.now() - 86400000));
-    check(
-      Number(
-        (await db.one('SELECT count(*) AS count FROM media WHERE owner=$1 AND post IS NULL', me))?.count,
-      ) < 20,
-      'Attach pending uploads first',
-      429,
-    );
-    const id = Number(
-      (
-        await db.run(
-          'INSERT INTO media(owner,mime,data,description,created_at) VALUES($1,$2,$3,$4,$5) RETURNING id',
-          me,
-          mime,
-          file,
-          description,
-          iso(),
-        )
-      ).id,
-    );
-    return n.attachment({ id, description });
-  }
+  if (post && path === '/api/v2/media') return uploadMedia(n, body);
   check(path.startsWith('/api/v1/'), 'Unknown endpoint', 404);
   const endpoint = path.slice(8);
   if (post && endpoint === 'accounts') {
